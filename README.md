@@ -40,6 +40,26 @@ jobs:
 | `checks.yml` | `security` (gitleaks, and dependency review on PRs when enabled), `markdown`, `commits` (commitlint on a PR's commits) |
 | `dco.yml`    | `dco`: every commit in a PR carries a `Signed-off-by:` line matching its author                                        |
 | `node.yml`   | `lint`, `typecheck`, `test`, `build`: the repository's npm scripts of those names, skipped when absent                 |
+| `image.yml`  | `image`: builds a container image; with `push`, publishes it to GHCR and tells runeazy-infra its digest                |
+
+A repository's images, one job per image (the caller decides when to push, usually a push to main):
+
+```yaml
+images:
+  needs: build
+  permissions:
+    contents: read
+    packages: write
+  strategy:
+    matrix:
+      service: [links, scheduler]
+  uses: runeazy/.github/.github/workflows/image.yml@v1
+  with:
+    image: ghcr.io/runeazy/runeazy-${{ matrix.service }}
+    build-args: SERVICE=${{ matrix.service }}
+    push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  secrets: inherit
+```
 
 The workflows stay thin: checks that need logic (cloud terms, the dependency rule, boundaries) are
 commands in `@runeazy/devkit-checks`, so CI could leave GitHub without rewriting them.

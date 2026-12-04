@@ -1,0 +1,155 @@
+# Reusable: build a repository's container image. With push, publish it to GHCR and tell
+# runeazy-infra its digest, so runeazy-infra opens the PR that deploys it (only runeazy-infra
+# deploys, by digest). Without push it only builds, which is what a pull request checks.
+#
+# The caller grants `contents: read` and `packages: write`, passes `secrets: inherit` (the
+# runeazy-automation app's key) and decides `push`, usually: a push to main.
+name: image
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Image name without a tag, e.g. ghcr.io/runeazy/runeazy-links
+        type: string
+        required: true
+      push:
+        description: Push the image and tell runeazy-infra; otherwise build only
+        type: boolean
+        default: false
+      context:
+        description: Build context
+        type: string
+        default: .
+      file:
+        description: Dockerfile, from the repository root; empty means the context's Dockerfile
+        type: string
+        default: ""
+      build-args:
+        description: Build arguments, one KEY=value per line
+        type: string
+        default: ""
+      platforms:
+        description: Platforms built when pushing (a build without push is linux/amd64 only)
+        type: string
+        default: linux/amd64,linux/arm64
+      licence:
+        description: SPDX licence for the org.opencontainers.image.licenses label; empty adds none
+        type: string
+        default: ""
+      npm-token:
+        description: Pass the workflow token as the build secret npm_token, for @runeazy packages
+        type: boolean
+        default: true
+      provenance:
+        description: Attach buildx's provenance attestation
+        type: boolean
+        default: true
+      ref:
+        description: Commit to build; empty means the commit that triggered the caller
+        type: string
+        default: ""
+      artifact:
+        description: Name of an artifact of the caller's run to download before building
+        type: string
+        default: ""
+      artifact-path:
+        description: Where the artifact goes
+        type: string
+        default: ""
+      runs-on:
+        description: Runner label
+        type: string
+        default: ubuntu-latest
+    outputs:
+      digest:
+        description: The pushed image's digest (empty without push)
+        value: ${{ jobs.image.outputs.digest }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    env:
+      IMAGE: ${{ inputs.image }}
+      SHA: ${{ inputs.ref || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - if: inputs.artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ inputs.artifact-path }}
+      - if: inputs.push && contains(inputs.platforms, 'arm64')
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v4
+      - name: Sign in to GHCR
+        if: inputs.push
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+      - id: build
+        name: Build${{ inputs.push && ' and push' || '' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ inputs.npm-token && secrets.GITHUB_TOKEN || '' }}
+          PUSH: ${{ inputs.push }}
+          CONTEXT: ${{ inputs.context }}
+          FILE: ${{ inputs.file }}
+          BUILD_ARGS: ${{ inputs.build-args }}
+          PLATFORMS: ${{ inputs.platforms }}
+          LICENCE: ${{ inputs.licence }}
+          PROVENANCE: ${{ inputs.provenance }}
+        run: |
+          set -euo pipefail
+          meta="$RUNNER_TEMP/meta.json"
+          args=()
+          if [[ "$PUSH" == true ]]; then
+            args+=(--push --platform "$PLATFORMS" --metadata-file "$meta")
+          else
+            args+=(--load --platform linux/amd64)
+          fi
+          if [[ -n "$FILE" ]]; then args+=(--file "$FILE"); fi
+          if [[ "$PROVENANCE" == false ]]; then args+=(--provenance=false); fi
+          # shellcheck disable=SC2054 # the comma is buildx's id=…,env=… syntax
+          if [[ -n "$NODE_AUTH_TOKEN" ]]; then args+=(--secret id=npm_token,env=NODE_AUTH_TOKEN); fi
+          while IFS= read -r arg; do
+            if [[ -n "$arg" ]]; then args+=(--build-arg "$arg"); fi
+          done <<< "$BUILD_ARGS"
+          args+=(--label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}")
+          args+=(--label "org.opencontainers.image.revision=$SHA")
+          if [[ -n "$LICENCE" ]]; then args+=(--label "org.opencontainers.image.licenses=$LICENCE"); fi
+          docker buildx build "${args[@]}" --tag "$IMAGE:sha-$SHA" "$CONTEXT"
+          if [[ "$PUSH" == true ]]; then
+            digest="$(jq -r '."containerimage.digest"' "$meta")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the build printed no image digest"; exit 1; }
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+            echo "### ${IMAGE##*/}: \`$IMAGE@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - id: infra
+        if: inputs.push
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.AUTOMATION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          owner: runeazy
+          repositories: runeazy-infra
+          permission-contents: write
+      - name: Tell runeazy-infra
+        if: inputs.push
+        env:
+          GH_TOKEN: ${{ steps.infra.outputs.token }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          gh api repos/runeazy/runeazy-infra/dispatches -f event_type=image-published \
+            -f "client_payload[image]=$IMAGE" -f "client_payload[digest]=$DIGEST" \
+            -f "client_payload[source]=$GITHUB_REPOSITORY" -f "client_payload[commit]=$SHA"
