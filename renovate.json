@@ -1,1 +1,13 @@
-{ "extends": ["local>runeazy/runeazy-devkit"] }
+{
+  "extends": ["local>runeazy/runeazy-devkit"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "commitlint pinned in the shared checks workflow's npm install",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["(?<depName>@commitlint/[a-z-]+)@(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "datasourceTemplate": "npm"
+    }
+  ],
+  "packageRules": [{ "matchPackageNames": ["@commitlint/{/,}**"], "groupName": "commitlint" }]
+}
