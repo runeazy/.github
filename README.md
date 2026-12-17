@@ -32,6 +32,9 @@ jobs:
     if: github.event_name == 'pull_request'
     uses: runeazy/.github/.github/workflows/dco.yml@v1
   node:
+    permissions:
+      contents: read
+      packages: read
     uses: runeazy/.github/.github/workflows/node.yml@v1
 ```
 
@@ -42,11 +45,15 @@ jobs:
 | `node.yml`   | `lint`, `typecheck`, `test`, `build`: the repository's npm scripts of those names, skipped when absent                 |
 | `image.yml`  | `image`: builds a container image; with `push`, publishes it to GHCR and tells runeazy-infra its digest                |
 
-A repository's images, one job per image (the caller decides when to push, usually a push to main):
+Keep package writes and deployment credentials in a separate job on protected main.
+Use a reviewed workflow revision that declares the named key before switching the caller.
+The reusable image job skips fork PRs, `pull_request_target` and PRs requesting publication.
+Verify the build separately when the job is skipped.
 
 ```yaml
 images:
-  needs: build
+  if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  needs: node
   permissions:
     contents: read
     packages: write
@@ -57,12 +64,34 @@ images:
   with:
     image: ghcr.io/runeazy/runeazy-${{ matrix.service }}
     build-args: SERVICE=${{ matrix.service }}
-    push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-  secrets: inherit
+    push: true
+  secrets:
+    AUTOMATION_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
 ```
 
 The workflows stay thin: checks that need logic (cloud terms, the dependency rule, boundaries) are
 commands in `@runeazy/devkit-checks`, so CI could leave GitHub without rewriting them.
+
+## Testing contributor isolation
+
+From a reviewed checkout of this repository, run the following with Ruby and Docker Buildx.
+
+```sh
+ruby tests/contributor-isolation.rb
+ruby tests/contributor-isolation.rb --build
+```
+
+The first command checks the shared workflow permissions and guards, then runs the
+image build shell with a stand-in for Docker. It accepts only the expected local build
+arguments. The second also builds a temporary image from scratch, inspects it and removes
+its tag. Neither command needs a registry login or deployment credentials.
+
+The [fixture workflow](.github/workflows/contributor-isolation.yml) runs the first command
+on PRs. Its second job runs only on a push to main. Both use read-only permissions.
+On a disposable repository with no secrets or deployment integrations, open a fork PR and
+verify that `policy` passes and `trusted-build` is skipped. After a reviewed merge, verify
+both pass on main. Keep fork write tokens and secrets disabled. Local tests check workflow
+definitions and build arguments. They cannot verify repository settings or a hosted run.
 
 ## Releasing
 
