@@ -24,6 +24,18 @@ Thank you for helping. These rules hold in every RunEazy repository; a repositor
 
 CI must be green before review. We aim to reply to every pull request within a week.
 
+## Testing workflow changes
+
+For changes in `runeazy/.github`, run `ruby tests/contributor-isolation.rb` from the root.
+On a reviewed branch, run the [disposable image test](https://github.com/runeazy/.github#testing-contributor-isolation)
+with Docker as well. Report the results in your PR. Use synthetic data only.
+
+Keep fork checks on hosted runners with read-only permissions. Never pass production
+credentials, publishing rights, cloud identity or privileged automation to contributor
+code. Use public fixtures if a test needs a private dependency. The shared Node job
+omits its package token on fork PRs, so installs requiring private packages may fail.
+Keep releases on a separate trusted event, using reviewed source and named secrets.
+
 ## Portable by design
 
 RunEazy's code runs on any cloud and with any standard OAuth 2.0 / OpenID Connect issuer.
