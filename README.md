@@ -1,5 +1,7 @@
 # runeazy/.github
 
+[RunEazy OSS](./OSS.md) · [Reusable CI](./OSS-CI.md)
+
 The RunEazy organisation's defaults, shared by every repository:
 
 | Path                                                                 | What it is                                                              |
