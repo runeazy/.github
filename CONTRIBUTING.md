@@ -1,5 +1,7 @@
 # Contributing to RunEazy
 
+[RunEazy OSS](./OSS.md) · [Reusable CI](./OSS-CI.md)
+
 Thank you for helping. These rules hold in every RunEazy repository; a repository's own
 `CONTRIBUTING.md` adds how to build and test it.
 

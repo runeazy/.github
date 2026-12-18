@@ -1,0 +1,131 @@
+name: RunEazy OSS CI
+on:
+  workflow_call:
+    inputs:
+      docs:
+        description: Exact non-runtime paths, one per line. Empty means always run full CI.
+        type: string
+        default: ''
+      preflight:
+        description: Optional repository script for all changes, receives PR_BASE in the environment
+        type: string
+        default: ''
+      test:
+        type: string
+        default: test
+      build:
+        type: string
+        default: build
+      toolchain:
+        description: pnpm or npm for Node projects, shell for executable repository scripts
+        type: string
+        default: pnpm
+    outputs:
+      mode:
+        value: ${{ jobs.plan.outputs.mode }}
+permissions:
+  contents: read
+jobs:
+  plan:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.paths.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: paths
+        name: Classify the tested tree
+        env:
+          DOCS: ${{ inputs.docs }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          allowed = {p.encode() for p in os.environ['DOCS'].splitlines() if p.endswith('.md')}
+          base = os.environ['BASE']
+          mode = 'full'
+          if base and allowed:
+              diff = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', base, 'HEAD'])
+              changed = set(diff.split(b'\0')) - {b''}
+              if changed and changed <= allowed:
+                  mode = 'docs'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('mode=' + mode, file=out)
+          print('Selected checks:', mode)
+          PY
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.preflight != '' && inputs.toolchain != 'shell'
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Repository policy
+        if: inputs.preflight != ''
+        env:
+          TOOLCHAIN: ${{ inputs.toolchain }}
+          SCRIPT: ${{ inputs.preflight }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          case "$TOOLCHAIN" in
+            npm|pnpm) node -- "$SCRIPT" ;;
+            shell) "./$SCRIPT" ;;
+            *) exit 1 ;;
+          esac
+  validate:
+    needs: plan
+    if: needs.plan.outputs.mode == 'full'
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: inputs.toolchain == 'pnpm'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.toolchain != 'shell'
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - if: inputs.toolchain == 'pnpm'
+        run: pnpm install --frozen-lockfile
+      - if: inputs.toolchain == 'npm'
+        run: npm ci
+      - name: Run ${{ matrix.task }}
+        env:
+          TOOLCHAIN: ${{ inputs.toolchain }}
+          PHASE: ${{ matrix.task }}
+          TEST_SCRIPT: ${{ inputs.test }}
+          BUILD_SCRIPT: ${{ inputs.build }}
+        run: |
+          task="$BUILD_SCRIPT"
+          if [[ "$PHASE" == test ]]; then task="$TEST_SCRIPT"; fi
+          [[ "$task" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_./:-]*$ ]] || exit 1
+          case "$TOOLCHAIN" in
+            npm|pnpm) "$TOOLCHAIN" run "$task" ;;
+            shell) "./$task" ;;
+            *) exit 1 ;;
+          esac
+  result:
+    if: always()
+    needs: [plan, validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require the expected checks
+        env:
+          PLAN: ${{ needs.plan.result }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          VALIDATE: ${{ needs.validate.result }}
+        run: |
+          case "$PLAN:$MODE:$VALIDATE" in
+            success:docs:skipped|success:full:success) echo "Passed $MODE checks" ;;
+            *) echo "::error::Unexpected CI result $PLAN:$MODE:$VALIDATE"; exit 1 ;;
+          esac
