@@ -1,0 +1,59 @@
+# Reusable: refuses a pull request that would break a client of an API (OpenAPI files compared with
+# those on the branch it merges into). Finds every `openapi/*.json` in the repository by itself.
+name: api-check
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  breaking-changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the pull request merged into its base, and that base
+      - name: Compare each API with the one it replaces (oasdiff)
+        env:
+          OASDIFF: tufin/oasdiff:v1.46.0@sha256:67581554d27e2ea46d16723da327be473d4d5480541f57dabb91fee8a7ae06cf
+        run: |
+          work="$(mktemp -d)"
+          # Stricter than oasdiff's own levels: a field that some answers leave out may still be used,
+          # and an API that no longer reads what a client sends loses it without a word.
+          printf '%s err\n' response-optional-property-removed request-property-removed \
+            request-parameter-removed > "$work/levels.txt"
+          # An operation marked `x-undescribed` said only where it is. Saying the rest is no change to
+          # it, so it is left out of the comparison then; removing it is still a break.
+          cat > "$work/described.jq" <<'JQ'
+          .paths |= with_entries(.key as $path | .value |= with_entries(
+            $new[0].paths[$path][.key] as $now
+            | select(.value["x-undescribed"] != true or $now == null or $now["x-undescribed"] == true)))
+          JQ
+          failed=0
+          for file in $(git ls-tree -r --name-only HEAD^1 | grep -E '(^|/)openapi/[^/]+\.json$' || true); do
+            echo "::group::$file"
+            if [ ! -f "$file" ]; then
+              echo "::error::$file is gone, and with it what its clients rely on"
+              failed=1
+            else
+              git show "HEAD^1:$file" > "$work/before.json"
+              cp "$file" "$work/after.json"
+              jq --slurpfile new "$work/after.json" -f "$work/described.jq" \
+                "$work/before.json" > "$work/base.json"
+              accepted="$(dirname "$file")/breaks.md"
+              args=(--fail-on ERR --severity-levels /work/levels.txt --format singleline --allow-external-refs=false)
+              if [ -f "$accepted" ]; then cp "$accepted" "$work/breaks.md"; args+=(--err-ignore /work/breaks.md); fi
+              if ! docker run --rm --network none -v "$work:/work:ro" "$OASDIFF" \
+                breaking "${args[@]}" /work/base.json /work/after.json; then
+                echo "::error file=$file::This would break a client in use. Keep the old form beside the new one, or accept it in $accepted (runeazy/.github README, \"API changes\")."
+                failed=1
+              fi
+              rm -f "$work/breaks.md"
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
