@@ -40,12 +40,13 @@ jobs:
     uses: runeazy/.github/.github/workflows/node.yml@v1
 ```
 
-| Workflow     | Jobs                                                                                                                   |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| `checks.yml` | `security` (gitleaks, and dependency review on PRs when enabled), `markdown`, `commits` (commitlint on a PR's commits) |
-| `dco.yml`    | `dco`: every commit in a PR carries a `Signed-off-by:` line matching its author                                        |
-| `node.yml`   | `lint`, `typecheck`, `test`, `build`: the repository's npm scripts of those names, skipped when absent                 |
-| `image.yml`  | `image`: builds a container image; with `push`, publishes it to GHCR and tells runeazy-infra its digest                |
+| Workflow        | Jobs                                                                                                                   |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `checks.yml`    | `security` (gitleaks, and dependency review on PRs when enabled), `markdown`, `commits` (commitlint on a PR's commits) |
+| `dco.yml`       | `dco`: every commit in a PR carries a `Signed-off-by:` line matching its author                                        |
+| `node.yml`      | `lint`, `typecheck`, `test`, `build`: the repository's npm scripts of those names, skipped when absent                 |
+| `image.yml`     | `image`: builds a container image; with `push`, publishes it to GHCR and tells runeazy-infra its digest                |
+| `api-check.yml` | `breaking-changes`: refuses a PR that would break a client of an API described in an `openapi/*.json` (below)          |
 
 Keep package writes and deployment credentials in a separate job on protected main.
 Use a reviewed workflow revision that declares the named key before switching the caller.
@@ -73,6 +74,31 @@ images:
 
 The workflows stay thin: checks that need logic (cloud terms, the dependency rule, boundaries) are
 commands in `@runeazy/devkit-checks`, so CI could leave GitHub without rewriting them.
+
+## API changes
+
+A repository with OpenAPI files switches the check on with one job:
+
+```yaml
+api:
+  uses: runeazy/.github/.github/workflows/api-check.yml@v1
+```
+
+On a PR it compares each `openapi/*.json` with the one it replaces ([oasdiff](https://github.com/oasdiff/oasdiff)).
+Adding is fine: a new address, a new field in an answer, a new field a request may leave out. Taking away
+isn't: an address, a field, a value a request may have, or a new field that a request must have.
+
+To change something for good, add the new form, move every client to it, then remove the old one. That last
+PR says so in `breaks.md` beside the file, a line for each break: the method, the path and the check's own
+words, then the reason and the oldest app version that still works.
+
+```markdown
+- GET /api/v1/things removed the required property `name` from the response with the `200` status: `title`
+  replaced it in May, and no app older than 2.4 is in use.
+```
+
+Mark an operation whose file says only where it is with `"x-undescribed": true`. Describing it later is then
+no break, and removing it still is.
 
 ## Testing contributor isolation
 
