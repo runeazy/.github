@@ -10,12 +10,12 @@ permissions:
 
 jobs:
   checks:
-    uses: runeazy/.github/.github/workflows/checks.yml@v1
+    uses: runeazy/.github/.github/workflows/checks.yml@f321cb6fad5ecd0752eaa0fd07780bbe955c2c9b # v1
   dco:
     if: github.event_name == 'pull_request'
-    uses: runeazy/.github/.github/workflows/dco.yml@v1
+    uses: runeazy/.github/.github/workflows/dco.yml@f321cb6fad5ecd0752eaa0fd07780bbe955c2c9b # v1
   node:
-    uses: runeazy/.github/.github/workflows/node.yml@v1
+    uses: runeazy/.github/.github/workflows/node.yml@f321cb6fad5ecd0752eaa0fd07780bbe955c2c9b # v1
     permissions:
       contents: read
       packages: read
